@@ -1,25 +1,15 @@
 package crypto
 
 import (
-	"crypto/rand"
+	"errors"
 )
 
 const DEKSize = 32
 const NonceSize = 12
 
-func fillRand(buf []byte) error {
-	_, err := rand.Read(buf)
-	if err != nil {
-		return err
-	}
-
-	return nil
+func Zeroize(b []byte) {
+	clear(b)
 }
 
-func createDek(buf *[DEKSize]byte) error {
-	return fillRand(buf[:])
-}
-
-func createNonce(buf *[NonceSize]byte) error {
-	return fillRand(buf[:])
-}
+var ErrBadMagic = errors.New("sfs: bad magic bytes")
+var ErrBadVersion = errors.New("sfs: unsupported version")
