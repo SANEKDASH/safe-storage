@@ -45,10 +45,14 @@ func keystoreGCM(master *[32]byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-const keystoreAAD = "\x01" + KeystoreMark
+var keystoreAAD = append([]byte{keystoreVersion}, KeystoreMark...)
 
 // SealKeyBundle encrypts the private keys and key ID for storage on disk.
 func SealKeyBundle(b *UserKeyBundle, master *[32]byte, out *[]byte) error {
+	if b.EncPriv == nil || len(b.IdentityPriv) != ed25519.PrivateKeySize {
+		return errors.New("sfs: incomplete key bundle")
+	}
+
 	var plain [keystorePlainSize]byte
 	defer Zeroize(plain[:])
 	copy(plain[:64], b.IdentityPriv)
