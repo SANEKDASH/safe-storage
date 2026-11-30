@@ -7,8 +7,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"iter"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"safe-storage/internal/api"
 	"safe-storage/internal/crypto"
@@ -91,7 +94,7 @@ func (p *PinStore) Check(login string, identityPub []byte, out *PinResult) {
 // It never overwrites an existing different pin: use Forget first.
 func (p *PinStore) Pin(login string, identityPub []byte) error {
 	if p.pins == nil {
-		p.pins = make(map[string[]byte])
+		p.pins = make(map[string][]byte)
 	}
 
 	if login == "" || len(identityPub) != 32 {
@@ -185,4 +188,17 @@ func IsRevoked(keyID []byte, crl [][]byte) bool {
 		}
 	}
 	return false
+}
+
+// Fingerprints iterates over pinned logins in sorted order.
+func (p *PinStore) Fingerprints() iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for _, login := range slices.Sorted(maps.Keys(p.pins)) {
+			var fingerprint string
+			crypto.Fingerprint(p.pins[login], &fingerprint)
+			if !yield(login, fingerprint) {
+				return
+			}
+		}
+	}
 }
