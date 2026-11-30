@@ -18,14 +18,24 @@ const (
 )
 
 type Server struct {
-	DB *sql.DB
+	DB            *sql.DB
+	Secret        []byte
+	AuthLimiter   *rateLimiter
+	KeyLimiter    *rateLimiter
+	UploadLimiter *rateLimiter
 }
 
 // Routes registers all handlers. "METHOD /path" patterns need Go 1.22+.
 func (s *Server) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /register", s.handleRegister)
-	mux.HandleFunc("GET /salt", s.handleSalt)
-	mux.HandleFunc("POST /login", s.handleLogin)
+	mux.HandleFunc("POST /register", s.AuthLimiter.middleware(s.handleRegister))
+	mux.HandleFunc("GET /salt", s.AuthLimiter.middleware(s.handleSalt))
+	mux.HandleFunc("POST /login", s.AuthLimiter.middleware(s.handleLogin))
+
+	mux.HandleFunc("GET /users/{login}/keys", s.requireAuth(s.handleUserKeys))
+	mux.HandleFunc("GET /keys/{key_id}", s.requireAuth(s.handleKeyByID))
+	mux.HandleFunc("GET /crl", s.handleCRL)
+	mux.HandleFunc("POST /keys/rotate", s.requireAuth(s.KeyLimiter.middleware(s.handleRotate)))
+	mux.HandleFunc("POST /keys/revoke", s.requireAuth(s.KeyLimiter.middleware(s.handleRevoke)))
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {

@@ -19,55 +19,89 @@ const (
 	sessionTTL   = time.Hour
 )
 
+var dummyStoredHash = sha256.Sum256(make([]byte, 32))
+
 // fakeSalt derives a stable, unpredictable salt for logins that do not exist,
 // so GET /salt does not reveal which logins are registered.
 func fakeSalt(secret []byte, login string, out *[crypto.SaltSize]byte) {
-	// TODO: mac := hmac.New(sha256.New, secret).
-	// TODO: write the label "sfs-fake-salt-v1" and then login into mac.
-	// TODO: copy the first crypto.SaltSize bytes of mac.Sum(nil) into out.
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte("sfs-fake-salt-v1"))
+	mac.Write([]byte(login))
+	var digest [sha256.Size]byte
+	copy(out[:], mac.Sum(digest[:0])[:crypto.SaltSize])
 }
 
 // GET /salt?login=...
 func (s *Server) handleSalt(w http.ResponseWriter, r *http.Request) {
-	// TODO: login := r.URL.Query().Get("login"); empty or longer than maxLoginLen -> 400.
+	login := r.URL.Query().Get("login")
+	if len(login) == 0 || len(login) > maxLoginLen {
+		http.Error(w, "invalid login", http.StatusBadRequest)
+		return
+	}
 
-	// TODO: SELECT argon2_salt FROM users WHERE login = ?  (QueryRow + Scan).
-	// TODO: sql.ErrNoRows (errors.Is) -> use fakeSalt instead of a stored salt.
-	//       Any other error -> 500 without details.
+	var salt []byte
+	err := s.DB.QueryRowContext(r.Context(), "SELECT argon2_salt FROM users WHERE login = ?", login).Scan(&salt)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		var fallback [crypto.SaltSize]byte
+		fakeSalt(s.Secret, login, &fallback)
+		salt = fallback[:]
+	}
 
-	// TODO: respond 200 with Content-Type application/json and api.SaltResponse.
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(api.SaltResponse{Salt: salt})
 }
 
 // POST /login
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	// TODO: r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody).
-	// TODO: decode api.LoginRequest with DisallowUnknownFields, error -> 400.
-	// TODO: validate: login 1..maxLoginLen, len(AuthKey) == 32, otherwise 400.
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
+	var req api.LoginRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		http.Error(w, "invalid login request", http.StatusBadRequest)
+		return
+	}
+	if len(req.Login) == 0 || len(req.Login) > maxLoginLen || len(req.AuthKey) != 32 {
+		http.Error(w, "invalid login request", http.StatusBadRequest)
+		return
+	}
 
-	// TODO: SELECT id, auth_key_hash, session_version FROM users WHERE login = ?
-	//       Scan into an int64, a []byte and an int64.
-	// TODO: if sql.ErrNoRows: use a dummy stored hash (sha256 of 32 zero bytes)
-	//       and remember that the user does not exist. Other errors -> 500.
+	var id, sessionVersion int64
+	var storedHash []byte
+	err := s.DB.QueryRowContext(r.Context(), "SELECT id, auth_key_hash, session_version FROM users WHERE login = ?", req.Login).
+		Scan(&id, &storedHash, &sessionVersion)
+	userMissing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !userMissing {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	if userMissing {
+		storedHash = dummyStoredHash[:]
+	}
 
-	// TODO: got := sha256.Sum256(req.AuthKey).
-	// TODO: ok := subtle.ConstantTimeCompare(got[:], storedHash) == 1.
-	//       Always run the comparison, even for an unknown user, so both
-	//       paths take similar time.
+	got := sha256.Sum256(req.AuthKey)
+	ok := subtle.ConstantTimeCompare(got[:], storedHash) == 1
+	if userMissing || !ok {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
 
-	// TODO: if the user does not exist or !ok: answer 401 with the SAME body
-	//       for both cases ("invalid credentials").
-
-	// TODO: IssueToken(s.Secret, id, sessionVersion, sessionTTL, &token), error -> 500.
-	// TODO: respond 200 with Content-Type application/json and api.LoginResponse.
+	var token string
+	if err := IssueToken(s.Secret, id, sessionVersion, sessionTTL, &token); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(api.LoginResponse{Token: token})
 
 	// Never log the request body, the Auth_Key or the token.
 }
 
-var _ = hmac.New
-var _ = subtle.ConstantTimeCompare
-var _ = json.NewDecoder
 var _ = errors.Is
 var _ sql.NullString
-var _ = sha256.New
 var _ = http.StatusOK
-var _ api.LoginRequest

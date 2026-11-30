@@ -1,9 +1,9 @@
 CREATE TABLE IF NOT EXISTS users (
-	session_varsion INTEGER NOT NULL DEFAULT 0,
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	login         TEXT NOT NULL UNIQUE,
 	argon2_salt   BLOB NOT NULL CHECK (typeof(argon2_salt) = 'blob' AND length(argon2_salt) = 16),
 	auth_key_hash BLOB NOT NULL CHECK (typeof(auth_key_hash) = 'blob' AND length(auth_key_hash) > 0),
+	session_version INTEGER NOT NULL DEFAULT 0,
 	created_at    INTEGER NOT NULL
 );
 
