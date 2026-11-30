@@ -85,6 +85,15 @@ func (rl *rateLimiter) middleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// CleanupLimiters drops stale clients from every limiter. main calls it periodically.
+func (s *Server) CleanupLimiters(maxAge time.Duration) {
+	for _, limiter := range [...]*rateLimiter{s.AuthLimiter, s.KeyLimiter, s.UploadLimiter} {
+		if limiter != nil {
+			limiter.cleanup(maxAge)
+		}
+	}
+}
+
 // InitLimiters installs the default limits.
 func (s *Server) InitLimiters() {
 	s.AuthLimiter = &rateLimiter{}

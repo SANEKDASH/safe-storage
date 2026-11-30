@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"safe-storage/internal/api"
@@ -38,7 +40,12 @@ func validRegisterRequest(t *testing.T, login string, out *api.RegisterRequest) 
 
 	salt := make([]byte, crypto.SaltSize)
 	authKey := make([]byte, 32)
-	// TODO: fill salt and authKey with random bytes (crypto/rand, rand.Read).
+	if _, err := rand.Read(salt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rand.Read(authKey); err != nil {
+		t.Fatal(err)
+	}
 
 	out.Login = login
 	out.Argon2Salt = salt
@@ -68,27 +75,92 @@ func TestRegisterSuccess(t *testing.T) {
 	rec := httptest.NewRecorder()
 	postRegister(&s, &req, rec)
 
-	// TODO: expect rec.Code == http.StatusCreated.
-	// TODO: query the DB: one row in users with login 'alice', one row in user_keys
-	//       with status 'ACTIVE'. Check that auth_key_hash differs from req.AuthKey.
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d, want 201", rec.Code)
+	}
+	var userID int64
+	var hash []byte
+	if err := s.DB.QueryRow("SELECT id, auth_key_hash FROM users WHERE login = ?", req.Login).Scan(&userID, &hash); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(hash, req.AuthKey) {
+		t.Fatal("registration stored the raw auth key")
+	}
+	var keys, active int
+	if err := s.DB.QueryRow("SELECT count(*), count(CASE WHEN status = 'ACTIVE' THEN 1 END) FROM user_keys WHERE user_id = ?", userID).Scan(&keys, &active); err != nil {
+		t.Fatal(err)
+	}
+	if keys != 1 || active != 1 {
+		t.Fatalf("registered user has %d keys and %d active keys, want one active key", keys, active)
+	}
 }
 
 func TestRegisterDuplicateLogin(t *testing.T) {
-	// TODO: register "alice" twice (second request needs a fresh bundle,
-	//       so call validRegisterRequest again). Expect 201, then 409.
+	var s Server
+	newServerForTest(t, &s)
+	var req api.RegisterRequest
+	registerForTest(t, &s, "alice", &req)
+	validRegisterRequest(t, "alice", &req)
+	rec := httptest.NewRecorder()
+	postRegister(&s, &req, rec)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate registration status = %d, want 409", rec.Code)
+	}
 }
 
 func TestRegisterBadKeySignature(t *testing.T) {
-	// TODO: valid request, flip a bit in EncPubSig, expect 400.
-	// TODO: check that nothing was inserted (count rows in users).
+	var s Server
+	newServerForTest(t, &s)
+	var req api.RegisterRequest
+	validRegisterRequest(t, "alice", &req)
+	req.EncPubSig[0] ^= 1
+	expectBadRegistration(t, &s, &req)
+
+	var count int
+	if err := s.DB.QueryRow("SELECT count(*) FROM users").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("found %d users after rejected registration", count)
+	}
 }
 
 func TestRegisterBadLengths(t *testing.T) {
-	// TODO: table of mutations (short salt, short auth key, short key id,
-	//       empty login, login longer than maxLoginLen). Each must give 400.
-	//       Use a loop; body in braces, one statement per line.
+	var s Server
+	newServerForTest(t, &s)
+	tests := []struct {
+		name   string
+		mutate func(*api.RegisterRequest)
+	}{
+		{"short salt", func(req *api.RegisterRequest) { req.Argon2Salt = req.Argon2Salt[:15] }},
+		{"short auth key", func(req *api.RegisterRequest) { req.AuthKey = req.AuthKey[:31] }},
+		{"short key id", func(req *api.RegisterRequest) { req.KeyID = req.KeyID[:15] }},
+		{"empty login", func(req *api.RegisterRequest) { req.Login = "" }},
+		{"long login", func(req *api.RegisterRequest) { req.Login = strings.Repeat("a", maxLoginLen+1) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var req api.RegisterRequest
+			validRegisterRequest(t, "alice", &req)
+			tt.mutate(&req)
+			expectBadRegistration(t, &s, &req)
+		})
+	}
 }
 
 func TestRegisterBodyTooLarge(t *testing.T) {
-	// TODO: valid request with a login of maxRegisterBody+1 bytes. Expect 400.
+	var s Server
+	newServerForTest(t, &s)
+	var req api.RegisterRequest
+	validRegisterRequest(t, strings.Repeat("a", maxRegisterBody+1), &req)
+	expectBadRegistration(t, &s, &req)
+}
+
+func expectBadRegistration(t *testing.T, s *Server, req *api.RegisterRequest) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	postRegister(s, req, rec)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("register status = %d, want 400", rec.Code)
+	}
 }
